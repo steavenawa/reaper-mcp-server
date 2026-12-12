@@ -93,7 +93,10 @@ class Bridge:
             version=data.get('version', ''),
             age_seconds=time.time() - mtime,
         )
-        if status.age_seconds > 2.0:
+        if status.age_seconds > 5.0:
+            # Opening a plugin window can block REAPER's main thread for a
+            # couple of seconds, so a 2 s window produced false "dead bridge"
+            # errors mid-edit. Five seconds still fails fast on a real crash.
             status.alive = False
         return status
 
@@ -126,8 +129,12 @@ class Bridge:
             return {'ok': True, 'rows': [], 'columns': [], 'latency_ms': 0.0}
         timeout = self.timeout if timeout is None else timeout
         if not self.status.alive:
-            raise BridgeError(
-                'REAPER bridge is not running. Start it with `reamind reaper start`.')
+            # Do not refuse on a stale heartbeat: REAPER blocks its main thread
+            # while a plugin window opens, and the request usually still lands.
+            # Let the timeout be the judge, and say so if it expires.
+            stale = True
+        else:
+            stale = False
 
         self._seq += 1
         sequence = int(time.time() * 1000) * 1000 + (self._seq % 1000)
@@ -171,8 +178,9 @@ class Bridge:
                 return result
             time.sleep(0.002)
         raise BridgeTimeout(
-            f'bridge command timed out after {timeout * 1000:.0f} ms '
-            f'(id {sequence})')
+            f'bridge command timed out after {timeout * 1000:.0f} ms (id {sequence})'
+            + ('; heartbeat was stale, so REAPER is busy, blocked by a plugin '
+               'window, or closed' if stale else ''))
 
     def call(self, op: str, **params) -> Dict[str, Any]:
         return self.send([{'op': op, 'params': params}])

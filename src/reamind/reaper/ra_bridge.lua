@@ -462,13 +462,100 @@ end
 function ops.set_tempo(params, out)
   local proj = project(params.project)
   if params.bpm then
-    reaper.GetSetProjectInfo(proj, 'PROJECT_TEMPO', params.bpm, true)
+    -- 'PROJECT_TEMPO' through GetSetProjectInfo is not a valid desc on 7.86 and
+    -- returns 0 without changing anything; SetCurrentBPM is the real setter.
+    reaper.SetCurrentBPM(proj, params.bpm, true)
   end
   if params.num and params.den then
     reaper.GetSetProjectInfo(proj, 'PROJECT_TIMESIG', params.num, true)
     reaper.GetSetProjectInfo(proj, 'PROJECT_TIMESIG2', params.den, true)
   end
-  out[#out + 1] = row('tempo', reaper.GetSetProjectInfo(proj, 'PROJECT_TEMPO', 0, false))
+  out[#out + 1] = row('tempo', reaper.Master_GetTempo())
+  local num, den = reaper.TimeMap_GetTimeSigAtTime(proj, 0)
+  out[#out + 1] = row('time_sig', tostring(num) .. '/' .. tostring(den))
+  return true
+end
+
+function ops.master_fx_add(params, out)
+  local proj = project(params.project)
+  local master = reaper.GetMasterTrack(proj)
+  local name = params.name
+  if not name or name == '' then
+    out[#out + 1] = row('error', 'missing plugin name')
+    return false
+  end
+  local index = reaper.TrackFX_AddByName(master, name, false, -1)
+  if index < 0 then
+    out[#out + 1] = row('error', 'plugin not found: ' .. tostring(name))
+    return false
+  end
+  out[#out + 1] = row('fx', index)
+  return true
+end
+
+function ops.master_fx_list(params, out)
+  local proj = project(params.project)
+  local master = reaper.GetMasterTrack(proj)
+  out[#out + 1] = row('index', 'name', 'enabled', 'preset', 'params')
+  for index = 0, reaper.TrackFX_GetCount(master) - 1 do
+    local _, fx_name = reaper.TrackFX_GetFXName(master, index, '')
+    local _, preset = reaper.TrackFX_GetPreset(master, index, '')
+    out[#out + 1] = row(index, fx_name,
+      reaper.TrackFX_GetEnabled(master, index) and 1 or 0, preset or '',
+      reaper.TrackFX_GetNumParams(master, index))
+  end
+  return true
+end
+
+function ops.set_master(params, out)
+  local proj = project(params.project)
+  local master = reaper.GetMasterTrack(proj)
+  if params.volume then
+    reaper.SetMediaTrackInfo_Value(master, 'D_VOL', params.volume)
+  end
+  out[#out + 1] = row('volume', reaper.GetMediaTrackInfo_Value(master, 'D_VOL'))
+  return true
+end
+
+function ops.master_fx_params(params, out)
+  local proj = project(params.project)
+  local master = reaper.GetMasterTrack(proj)
+  local index = params.fx or 0
+  out[#out + 1] = row('param', 'name', 'normalized', 'formatted')
+  local count = reaper.TrackFX_GetNumParams(master, index)
+  for param = 0, math.min(count, params.limit or count) - 1 do
+    local _, name = reaper.TrackFX_GetParamName(master, index, param, '')
+    local _, formatted = reaper.TrackFX_GetFormattedParamValue(master, index, param, '')
+    out[#out + 1] = row(param, name,
+      string.format('%.4f', reaper.TrackFX_GetParamNormalized(master, index, param)),
+      formatted or '')
+  end
+  return true
+end
+
+function ops.master_fx_set_param(params, out)
+  local proj = project(params.project)
+  local master = reaper.GetMasterTrack(proj)
+  local index = params.fx or 0
+  local param = params.param
+  if type(param) == 'string' then
+    local count = reaper.TrackFX_GetNumParams(master, index)
+    for candidate = 0, count - 1 do
+      local _, name = reaper.TrackFX_GetParamName(master, index, candidate, '')
+      if name and name:lower():find(param:lower(), 1, true) then
+        param = candidate
+        break
+      end
+    end
+  end
+  if type(param) ~= 'number' then
+    out[#out + 1] = row('error', 'param not found')
+    return false
+  end
+  reaper.TrackFX_SetParamNormalized(master, index, param, params.value or 0)
+  local _, formatted = reaper.TrackFX_GetFormattedParamValue(master, index, param, '')
+  out[#out + 1] = row('param', param)
+  out[#out + 1] = row('value', formatted or '')
   return true
 end
 
@@ -489,11 +576,30 @@ end
 
 function ops.add_marker(params, out)
   local proj = project(params.project)
-  local position = params.time or beats_to_time(params.beat or 0)
+  -- Either seconds or beats may be given; regions need both ends.
+  local position = params.time
+  if position == nil then position = beats_to_time(params.beat or 0) end
+  local end_position = params.end_time
+  if end_position == nil and params.end_beat ~= nil then
+    end_position = beats_to_time(params.end_beat)
+  end
   local index = reaper.AddProjectMarker2(proj, params.is_region and true or false,
-    position, params.end_time or 0, params.name or 'ReaMind', -1,
+    position, end_position or 0, params.name or 'ReaMind', params.index or -1,
     params.color or 0)
   out[#out + 1] = row('index', index)
+  out[#out + 1] = row('name', params.name or '')
+  out[#out + 1] = row('position', position)
+  return true
+end
+
+-- Project notes live in the .rpp's <NOTES> chunk, so writing them is how a
+-- project stops being a pile of items and starts explaining itself.
+function ops.set_notes(params, out)
+  local proj = project(params.project)
+  local notes = params.notes or ''
+  reaper.GetSetProjectNotes(proj, true, notes)
+  local _, read_back = reaper.GetSetProjectNotes(proj, false, '')
+  out[#out + 1] = row('length', #(read_back or ''))
   return true
 end
 
@@ -578,6 +684,319 @@ function ops.run_action(params, out)
   end
   reaper.Main_OnCommand(command, 0)
   out[#out + 1] = row('command', command)
+  return true
+end
+
+-- ---------------------------------------------------------------- fx chain
+-- Adding an instrument and shaping its chain is the single most common setup
+-- task, and it is the part a project template cannot cover when the chain
+-- depends on the material. These ops make it scriptable; the plugin *state*
+-- (which piano is loaded inside Kontakt) is captured by saving the project and
+-- lifting its <VST ...> chunk, because ReaScript exposes no FX state getter.
+
+function ops.fx_add(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local name = params.name
+  if not name or name == '' then
+    out[#out + 1] = row('error', 'missing plugin name')
+    return false
+  end
+  local index = reaper.TrackFX_AddByName(track, name, false,
+    params.instantiate or -1)
+  if index < 0 and params.index then
+    index = reaper.TrackFX_AddByName(track, name, false, params.index)
+  end
+  if index < 0 then
+    out[#out + 1] = row('error', 'plugin not found: ' .. tostring(name))
+    return false
+  end
+  local _, fx_name = reaper.TrackFX_GetFXName(track, index, '')
+  out[#out + 1] = row('fx', index)
+  out[#out + 1] = row('name', fx_name)
+  return true
+end
+
+function ops.fx_list(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  out[#out + 1] = row('index', 'name', 'enabled', 'offline', 'preset', 'params')
+  local count = reaper.TrackFX_GetCount(track)
+  for index = 0, count - 1 do
+    local _, fx_name = reaper.TrackFX_GetFXName(track, index, '')
+    local _, preset = reaper.TrackFX_GetPreset(track, index, '')
+    out[#out + 1] = row(index, fx_name,
+      reaper.TrackFX_GetEnabled(track, index) and 1 or 0,
+      reaper.TrackFX_GetOffline(track, index) and 1 or 0,
+      preset or '', reaper.TrackFX_GetNumParams(track, index))
+  end
+  return true
+end
+
+function ops.fx_set_preset(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  local index = params.fx or 0
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local ok = reaper.TrackFX_SetPreset(track, index, params.name or '')
+  local _, preset = reaper.TrackFX_GetPreset(track, index, '')
+  out[#out + 1] = row('ok', ok and 1 or 0)
+  out[#out + 1] = row('preset', preset or '')
+  return true
+end
+
+function ops.fx_params(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  local index = params.fx or 0
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  out[#out + 1] = row('param', 'name', 'normalized', 'formatted')
+  local count = reaper.TrackFX_GetNumParams(track, index)
+  local limit = params.limit or count
+  for param = 0, math.min(count, limit) - 1 do
+    local _, name = reaper.TrackFX_GetParamName(track, index, param, '')
+    local _, formatted = reaper.TrackFX_GetFormattedParamValue(track, index, param, '')
+    out[#out + 1] = row(param, name,
+      string.format('%.4f', reaper.TrackFX_GetParamNormalized(track, index, param)),
+      formatted or '')
+  end
+  return true
+end
+
+function ops.fx_set_param(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  local index = params.fx or 0
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local param = params.param
+  if type(param) == 'string' then
+    local count = reaper.TrackFX_GetNumParams(track, index)
+    for candidate = 0, count - 1 do
+      local _, name = reaper.TrackFX_GetParamName(track, index, candidate, '')
+      if name and name:lower():find(param:lower(), 1, true) then
+        param = candidate
+        break
+      end
+    end
+  end
+  if type(param) ~= 'number' then
+    out[#out + 1] = row('error', 'param not found')
+    return false
+  end
+  reaper.TrackFX_SetParamNormalized(track, index, param, params.value or 0)
+  local _, formatted = reaper.TrackFX_GetFormattedParamValue(track, index, param, '')
+  out[#out + 1] = row('param', param)
+  out[#out + 1] = row('value', formatted or '')
+  return true
+end
+
+function ops.fx_bypass(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  reaper.TrackFX_SetEnabled(track, params.fx or 0, params.enabled and true or false)
+  out[#out + 1] = row('enabled', params.enabled and 1 or 0)
+  return true
+end
+
+function ops.fx_show(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  -- showFlag: 1 = chain, 2 = embedded, 3 = floating window for one plugin.
+  reaper.TrackFX_Show(track, params.fx or 0, params.flag or 3)
+  reaper.TrackFX_SetOpen(track, params.fx or 0, true)
+  out[#out + 1] = row('track', params.track or 0)
+  out[#out + 1] = row('fx', params.fx or 0)
+  return true
+end
+
+function ops.fx_named_parm(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local name = params.name
+  if params.value ~= nil then
+    reaper.TrackFX_SetNamedConfigParm(track, params.fx or 0, name, tostring(params.value))
+  end
+  local _, value = reaper.TrackFX_GetNamedConfigParm(track, params.fx or 0, name)
+  out[#out + 1] = row('name', name)
+  out[#out + 1] = row('value', value or '')
+  return true
+end
+
+-- ReaSamplOmatic5000 takes its sample path through a named config parm
+-- ("FILE0"), which is what makes a sampled drum kit buildable from a script
+-- instead of by dragging files into the plugin UI.
+function ops.sampler_load(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local path = params.path
+  if not path or path == '' then
+    out[#out + 1] = row('error', 'missing sample path')
+    return false
+  end
+  local index = params.fx
+  if index == nil then
+    index = reaper.TrackFX_AddByName(track, 'ReaSamplOmatic5000 (Cockos)', false, -1)
+    if index < 0 then
+      index = reaper.TrackFX_GetCount(track) - 1
+    end
+  end
+  local ok = reaper.TrackFX_SetNamedConfigParm(track, index, 'FILE0', path)
+  local _, value = reaper.TrackFX_GetNamedConfigParm(track, index, 'FILE0')
+  out[#out + 1] = row('fx', index)
+  out[#out + 1] = row('ok', ok and 1 or 0)
+  out[#out + 1] = row('file', value or '')
+  return ok
+end
+
+-- Drop an audio file onto a track at a beat position. Some material (a 180 BPM
+-- hat loop, a reversed crash) is simply audio; rebuilding it from MIDI would be
+-- a worse copy of the original.
+function ops.add_media(params, out)
+  local proj = project(params.project)
+  local track_index = params.track or 0
+  local track = reaper.GetTrack(proj, track_index)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local path = params.path
+  if not path or path == '' then
+    out[#out + 1] = row('error', 'missing media path')
+    return false
+  end
+  local position = beats_to_time(params.position or 0)
+
+  -- InsertMedia always targets a new track, so it is called with the track
+  -- deselected convention: insert, then move the item to the wanted track.
+  local before = reaper.CountTracks(proj)
+  reaper.InsertMedia(path, 0)
+  local item
+  for index = 0, reaper.CountTracks(proj) - 1 do
+    local candidate = reaper.GetTrack(proj, index)
+    for item_index = 0, reaper.CountTrackMediaItems(candidate) - 1 do
+      local media_item = reaper.GetTrackMediaItem(candidate, item_index)
+      if media_item and reaper.GetMediaItemInfo_Value(media_item, 'D_POSITION') == 0 then
+        item = media_item
+      end
+    end
+  end
+  if item == nil then
+    out[#out + 1] = row('error', 'insert produced no item')
+    return false
+  end
+  local holder = reaper.GetMediaItem_Track(item)
+  reaper.SetMediaItemInfo_Value(item, 'D_POSITION', position)
+  if holder ~= track then
+    reaper.MoveMediaItemToTrack(item, track)
+  end
+  reaper.UpdateArrange()
+  out[#out + 1] = row('track', track_index)
+  out[#out + 1] = row('position', position)
+  out[#out + 1] = row('length', reaper.GetMediaItemInfo_Value(item, 'D_LENGTH'))
+  out[#out + 1] = row('tracks_before', before)
+  return true
+end
+
+function ops.clear_items(params, out)
+  local proj = project(params.project)
+  local track_index = params.track
+  if track_index == nil then
+    out[#out + 1] = row('error', 'missing track')
+    return false
+  end
+  local track = reaper.GetTrack(proj, track_index)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local removed = 0
+  -- Delete from the end: indices shift under us otherwise.
+  for index = reaper.CountTrackMediaItems(track) - 1, 0, -1 do
+    local item = reaper.GetTrackMediaItem(track, index)
+    if item then
+      reaper.DeleteTrackMediaItem(track, item)
+      removed = removed + 1
+    end
+  end
+  out[#out + 1] = row('removed', removed)
+  out[#out + 1] = row('remaining', reaper.CountTrackMediaItems(track))
+  return true
+end
+
+function ops.save_project(params, out)
+  local path = params.path
+  if not path or path == '' then
+    out[#out + 1] = row('error', 'missing path')
+    return false
+  end
+  -- Main_SaveProjectEx returns 0 even when it writes the file, so success is
+  -- decided by the caller reading the file back, not by this return value.
+  reaper.Main_SaveProjectEx(0, path, 0)
+  out[#out + 1] = row('ok', 1)
+  out[#out + 1] = row('path', path)
+  return true
+end
+
+function ops.set_selection(params, out)
+  local proj = project(params.project)
+  reaper.GetSet_LoopTimeRange2(proj, true, false,
+    beats_to_time(params.start or 0), beats_to_time(params['end'] or 0), false)
+  out[#out + 1] = row('start', params.start or 0)
+  out[#out + 1] = row('end', params['end'] or 0)
+  return true
+end
+
+-- Audibility probe. Whether a sampled instrument actually produced sound cannot
+-- be read from its state chunk, and asking the user to listen is not a test.
+-- Track_GetPeakInfo reads the same meters the mixer shows, so playing a couple of
+-- seconds and reading peaks answers "is there signal" without any GUI.
+function ops.peaks(params, out)
+  local proj = project(params.project)
+  out[#out + 1] = row('track', 'peak_l', 'peak_r')
+  local count = reaper.CountTracks(proj)
+  for index = 0, count - 1 do
+    local track = reaper.GetTrack(proj, index)
+    out[#out + 1] = row(index,
+      string.format('%.6f', reaper.Track_GetPeakInfo(track, 0)),
+      string.format('%.6f', reaper.Track_GetPeakInfo(track, 1)))
+  end
+  local master = reaper.GetMasterTrack(proj)
+  out[#out + 1] = row('master',
+    string.format('%.6f', reaper.Track_GetPeakInfo(master, 0)),
+    string.format('%.6f', reaper.Track_GetPeakInfo(master, 1)))
   return true
 end
 

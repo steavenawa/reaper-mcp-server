@@ -143,12 +143,20 @@ def test_timeout_raises(tmp_path) -> None:
     reaper.running = False
 
 
-def test_dead_bridge_is_a_clear_error(tmp_path) -> None:
-    bridge = _bridge(tmp_path)
+def test_dead_bridge_reports_clearly(tmp_path) -> None:
+    """A bridge with no heartbeat must fail with a message that says why.
+
+    It deliberately does *not* refuse up front any more: REAPER blocks its main
+    thread while a plugin window opens, and refusing there made every edit
+    during a plugin open fail. The timeout carries the explanation instead.
+    """
+    bridge = Bridge(root=tmp_path, timeout=0.15)
     try:
         bridge.call('ping')
     except BridgeError as error:
-        assert 'not running' in str(error)
+        message = str(error)
+        assert 'timed out' in message
+        assert 'heartbeat' in message or 'busy' in message
     else:
         raise AssertionError('expected BridgeError')
 

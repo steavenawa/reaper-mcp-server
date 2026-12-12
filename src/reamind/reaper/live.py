@@ -221,3 +221,45 @@ def start_bridge(project: Optional[str] = None, inject: bool = False,
     return {'ok': True, 'script': str(script), 'reaper': exe,
             'project': status.project, 'tracks': status.tracks,
             'version': status.version}
+
+
+# -- parameter setting ----------------------------------------------------
+
+
+def _first_number(text: str) -> Optional[float]:
+    import re
+
+    match = re.search(r'-?\d+(?:\.\d+)?', text or '')
+    return float(match.group()) if match else None
+
+
+def set_param_by_text(bridge: Bridge, track: int, fx: int, name: str,
+                      target: float, iterations: int = 14) -> Dict[str, Any]:
+    """Set a plugin parameter by its *displayed* value ("150", "-1.5", "35").
+
+    Hosts expose parameters only as a 0..1 normalised value, and every plugin
+    maps that differently - REaEQ's "freq" is neither linear nor a plain log
+    over 20 Hz..20 kHz, so a hand-derived formula lands on 181 Hz when you asked
+    for 90. Binary-searching the normalised value against the formatted string
+    the plugin itself reports is exact, needs no per-plugin knowledge, and costs
+    about a dozen bridge calls.
+    """
+    low, high = 0.0, 1.0
+    best = None
+    for _ in range(iterations):
+        middle = (low + high) / 2.0
+        result = bridge.call('fx_set_param', track=track, fx=fx,
+                             param=name, value=middle)
+        if not result.get('ok'):
+            return {'ok': False, 'error': result.get('error')}
+        current = _first_number(result.get('flat', {}).get('value', ''))
+        if current is None:
+            return {'ok': False, 'error': 'parameter is not numeric'}
+        best = current
+        if abs(current - target) <= max(0.01, abs(target) * 0.002):
+            break
+        if current < target:
+            low = middle
+        else:
+            high = middle
+    return {'ok': True, 'value': best, 'target': target}

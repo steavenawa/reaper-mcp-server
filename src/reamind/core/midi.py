@@ -275,13 +275,18 @@ def read_mid_file(path: str) -> Tuple[int, List[Note]]:
 
 
 def write_mid_file(notes: Sequence[Note], path: str, ppq: int = DEFAULT_PPQ,
-                   offset_beats: float = 0.0) -> str:
+                   offset_beats: float = 0.0,
+                   control_changes: Optional[Sequence[tuple]] = None) -> str:
     """Write notes to a Standard MIDI File.
 
     This is the fast path into REAPER: ``MIDI_InsertNote`` costs ~150 microseconds
     per note (measured on 7.86: 2000 notes = 294 ms of blocked main thread),
     while handing REAPER a .mid file is one native parse and does not stall the
     UI. Everything that writes a whole part goes through here.
+
+    ``control_changes`` are ``(beat, channel, controller, value)`` tuples. A
+    sampled piano only sounds like a piano when CC64 travels with the notes, so
+    the pedal is written into the same file rather than bolted on afterwards.
     """
     import mido
 
@@ -298,13 +303,22 @@ def write_mid_file(notes: Sequence[Note], path: str, ppq: int = DEFAULT_PPQ,
         channel = note.channel & 0x0F
         events.append((start, 0x90 | channel, note.pitch & 0x7F, note.velocity & 0x7F))
         events.append((end, 0x80 | channel, note.pitch & 0x7F, 0))
-    events.sort(key=lambda item: (item[0], item[1] < 0x90))
+    for beat, channel, controller, value in (control_changes or ()):
+        tick = int(round((beat + offset_beats) * ppq))
+        events.append((tick, 0xB0 | (channel & 0x0F),
+                       int(controller) & 0x7F, int(value) & 0x7F))
+    events.sort(key=lambda item: (item[0], 0 if item[1] < 0x90 else 1))
 
     previous = 0
     for tick, status, d1, d2 in events:
-        track.append(mido.Message(
-            'note_on' if status & 0xF0 == 0x90 else 'note_off',
-            note=d1, velocity=d2, channel=status & 0x0F, time=tick - previous))
+        kind = status & 0xF0
+        if kind == 0xB0:
+            track.append(mido.Message('control_change', control=d1, value=d2,
+                                      channel=status & 0x0F, time=tick - previous))
+        else:
+            track.append(mido.Message(
+                'note_on' if kind == 0x90 else 'note_off',
+                note=d1, velocity=d2, channel=status & 0x0F, time=tick - previous))
         previous = tick
     midi.save(path)
     return path
