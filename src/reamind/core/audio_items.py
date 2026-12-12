@@ -85,6 +85,28 @@ def item_block(path: str, position: float, length: float, volume: float = 1.0,
     return [line + '\n' for line in lines]
 
 
+def ffmpeg_path(explicit: str | None = None) -> str:
+    """Locate ffmpeg: an explicit path, then PATH, then the bundled copies."""
+    import os
+    import shutil
+
+    candidates = [explicit] if explicit else []
+    candidates += [
+        os.path.join(os.environ.get('APPDATA', ''), 'bilibili', 'ffmpeg', 'ffmpeg.exe'),
+        r'D:\ADOFAI Tools\tool-1737797609441\ffmpeg.exe',
+        'ffmpeg',
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        if Path(str(candidate)).exists():
+            return str(candidate)
+        found = shutil.which(str(candidate))
+        if found:
+            return found
+    raise RuntimeError('ffmpeg not found')
+
+
 def transpose(src: str, semitones: float, out: str,
               ffmpeg: str | None = None) -> str:
     """Render a pitch-shifted copy of a sample, keeping its duration.
@@ -98,22 +120,7 @@ def transpose(src: str, semitones: float, out: str,
     import shutil
     import subprocess
 
-    candidates = [ffmpeg] if ffmpeg else []
-    candidates += [
-        Path(__import__('os').environ.get('APPDATA', '')) / 'bilibili' / 'ffmpeg' / 'ffmpeg.exe',
-        'ffmpeg',
-    ]
-    binary = None
-    for candidate in candidates:
-        if not candidate:
-            continue
-        resolved = shutil.which(str(candidate)) or (str(candidate)
-                                                   if Path(str(candidate)).exists() else None)
-        if resolved:
-            binary = resolved
-            break
-    if binary is None:
-        raise RuntimeError('ffmpeg not found; cannot transpose')
+    binary = ffmpeg_path(ffmpeg)
     factor = 2 ** (semitones / 12.0)
     import soundfile as sf
 

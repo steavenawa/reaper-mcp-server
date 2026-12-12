@@ -37,8 +37,8 @@ BUSES: Dict[str, List[str]] = {
     'BUS PIANO': ['Piano'],
     'BUS SYNTH': ['Strings', 'StringsHi', 'Choir', 'Arp'],
     'BUS BASS': ['Sub', 'Bass'],
-    'BUS DRUMS': ['Kick', 'Snare', 'Hat', 'Perc'],
-    'BUS ATMOS': ['Bed', 'Accents'],
+    'BUS DRUMS': ['Kick', 'Snare', 'Hat', 'Perc', 'Accents'],
+    'BUS ATMOS': ['Bed'],
 }
 
 #: RMS target per bus, in dBFS, measured on a soloed render of the climax.

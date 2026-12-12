@@ -121,7 +121,7 @@ TRACKS = ('Piano', 'Strings', 'StringsHi', 'Choir', 'Sub', 'Bass',
           'Kick', 'Snare', 'Hat', 'Perc', 'Arp',
           # Material tracks: filled by scripts/apply_library_material.py, created
           # here so a rebuild always has somewhere to put the samples.
-          'Bed', 'Accents')
+          'Bed', 'Accents', 'Glass')
 
 
 def _tile(chords: Sequence[str], bars: int) -> List[str]:
@@ -138,6 +138,42 @@ def _arp(voicing: Sequence[int], steps: int, step_len: float) -> List[Tuple[int,
     extended = list(voicing) + [voicing[-1] + 12, voicing[1] + 12]
     pattern = [0, 1, 2, 3, 4, 5, 4, 3, 2, 1]
     return [(extended[pattern[i % len(pattern)]], i * step_len) for i in range(steps)]
+
+
+
+def humanize_piano(notes: List[Note], seed: int = 11) -> List[Note]:
+    """Give the piano a performance instead of a grid.
+
+    Two things the tutorials are explicit about: perfectly quantised MIDI is the
+    root cause of stiffness, and velocity must follow the melodic contour - rising
+    lines crescendo, falling lines release
+    (https://m.midifan.com/article_body.php?id=7901).
+
+    So: a dynamic level per eight-bar phrase, a velocity change proportional to the
+    interval that led into each note, small jitter, and micro-timing where the left
+    hand lands a few milliseconds before the right.
+    """
+    import random
+
+    rng = random.Random(seed)
+    phrases: Dict[int, List[Note]] = {}
+    for note in notes:
+        phrases.setdefault(int(note.start // 32), []).append(note)
+    for group in phrases.values():
+        level = rng.uniform(-5.0, 5.0)
+        group.sort(key=lambda item: (item.start, item.pitch))
+        previous: Optional[Note] = None
+        for note in group:
+            contour = 0.0
+            if previous is not None:
+                contour = max(-6.0, min(6.0, (note.pitch - previous.pitch) * 0.5))
+            note.velocity = int(max(22, min(124, note.velocity + level + contour
+                                            + rng.uniform(-3.0, 3.0))))
+            # Left hand slightly ahead, right hand slightly behind, as hands fall.
+            offset = -0.006 if note.pitch < 56 else 0.004
+            note.start = max(0.0, note.start + offset + rng.uniform(-0.0035, 0.0035))
+            previous = note
+    return notes
 
 
 def compose() -> Dict[str, Tuple[List[Note], List[tuple]]]:
@@ -280,6 +316,13 @@ def compose() -> Dict[str, Tuple[List[Note], List[tuple]]]:
                 for offset_bar, beat, pitch, duration in pool:
                     notes.append(Note(start + offset_bar * BEATS_PER_BAR + beat,
                                       duration, pitch, int(90 * energy) + 20))
+                # A glassy octave above the melody, only where the arrangement is
+                # loud: layering everything is how a mix turns into porridge.
+                if energy >= 0.7 and 'Glass' in tracks:
+                    for offset_bar, beat, pitch, duration in pool:
+                        tracks['Glass'][0].append(Note(
+                            start + offset_bar * BEATS_PER_BAR + beat,
+                            duration * 0.9, pitch + 12, 46))
         bar_cursor += bars
 
     for name in tracks:
@@ -336,7 +379,7 @@ def build_instruments(bridge: Bridge, indexes: Dict[str, int]) -> None:
 
     plan = {
         'Strings': 'strings', 'StringsHi': 'strings_hi', 'Choir': 'choir',
-        'Arp': 'arp', 'Bass': 'bass', 'Sub': 'sub',
+        'Arp': 'arp', 'Bass': 'bass', 'Sub': 'sub', 'Glass': 'glass',
     }
     for name, patch_name in plan.items():
         if name not in indexes:
@@ -691,6 +734,7 @@ def main() -> int:
     args = parser.parse_args()
 
     tracks = compose()
+    humanize_piano(tracks['Piano'][0])
     total = sum(len(notes) for notes, _ in tracks.values())
     bars = sum(section['bars'] for section in SECTIONS)
     seconds = bars * BEATS_PER_BAR * 60.0 / BPM

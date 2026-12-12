@@ -149,6 +149,28 @@ PATCHES: Dict[str, Patch] = {
         'Reverb Switch': (0.0, 'label'),
         'Polyphony': (4, 'text'),
     }),
+    # Glass: the top octave doubling. Short attack, fast decay, big tail - it is
+    # an accent colour, not a pad, so it must get out of the way quickly.
+    'glass': Patch('glass', {
+        'Oscillator 1 Wave Frame': (0.25, 'text'),
+        'Oscillator 1 Unison Voices': (3, 'text'),
+        'Oscillator 1 Unison Detune': (8, 'text'),
+        'Oscillator 1 Stereo Spread': (100, 'text'),
+        'Oscillator 1 Level': (0.5, 'text'),
+        'Filter 1 Switch': (1.0, 'label'),
+        'Filter 1 Style': (1.0, 'label'),
+        'Filter 1 Cutoff': (30, 'text'),
+        'Filter 1 Resonance': (22, 'text'),
+        'Filter 1 Key Track': (100, 'text'),
+        'Envelope 1 Attack': (0.002, 'text'),
+        'Envelope 1 Decay': (0.9, 'text'),
+        'Envelope 1 Sustain': (0.05, 'text'),
+        'Envelope 1 Release': (1.2, 'text'),
+        'Reverb Switch': (1.0, 'label'),
+        'Reverb Mix': (34, 'text'),
+        'Reverb Decay Time': (2.4, 'text'),
+        'Polyphony': (8, 'text'),
+    }),
     # Sub: pure sine, no filter, no reverb - it is felt, not heard.
     'sub': Patch('sub', {
         'Oscillator 1 Wave Frame': (SINE, 'text'),

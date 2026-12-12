@@ -87,6 +87,8 @@ def main() -> int:
         'choir': 'M044_Choir_Soprano.wav',
         'taiko': 'Taiko 03.wav',
         'gong': '59 T GongE.wav',
+        'riser': 'WA_THT_FX_Riser_13_Wet_F#.wav',
+        'impact': '233-Impact.wav',
     }
     found: Dict[str, dict] = {}
     for key, name in wanted.items():
@@ -152,8 +154,41 @@ def main() -> int:
     for key, row in found.items():
         # A reverse swell peaks at its end: trimming to the "first transient"
         # would cut the very thing it is there for.
-        offsets[key] = 0.0 if key == 'reverse' else first_onset_seconds(row['path'])
+        # Swells (reverse piano, reverse crash, riser) are shapes, not attacks:
+        # trimming to the first transient would cut exactly what they are for.
+        if key in ('reverse', 'reverse_crash', 'riser'):
+            offsets[key] = 0.0
+        else:
+            offsets[key] = first_onset_seconds(row['path'])
         print(f'  {key:<8} first transient at {offsets[key] * 1000:.0f} ms')
+
+    # Transitions, built backwards from the landing point: a reverse swell that
+    # stops a beat early leaves a hole, so it has to end exactly on the downbeat
+    # (https://www.mixgraph.io/tools/reverse-audio). Not every transition gets
+    # every effect - that is what makes none of them matter.
+    import subprocess
+
+    crash = Path(r'D:/DOCU/REAPER Media/Media/ALLINJUNEONE__crash_1.wav')
+    if crash.exists():
+        reversed_crash = ROOT / '.cache' / 'crash_reversed.wav'
+        from reamind.core.audio_items import ffmpeg_path
+
+        subprocess.run([ffmpeg_path(), '-y', '-loglevel', 'error', '-i', str(crash),
+                        '-af', 'areverse', str(reversed_crash)],
+                       check=False, capture_output=True)
+        if reversed_crash.exists():
+            found['reverse_crash'] = {'path': str(reversed_crash), 'duration': 0.5}
+            for drop in (384, 800):
+                placements.append((accents, 'reverse_crash', drop - 8, 8, 2.2,
+                                   0, 0, 4, False, f'reverse crash -> {drop}'))
+    if 'riser' in found:
+        # The riser is 1.2 s at 180 BPM = 3.6 beats, sat so it ends on the drop.
+        placements.append((accents, 'riser', 1152 - 3.6, 3.6, 2.0, 0, 0, 1,
+                           False, 'riser -> 1152'))
+    if 'impact' in found:
+        for drop in (384, 1152):
+            placements.append((accents, 'impact', drop, 4, 2.6, 0, 0, 2, False,
+                               f'impact @{drop}'))
 
     for track, key, beat, length, volume, pitch, fade_in, fade_out, loop, name in placements:
         add_item(args.project, track, found[key]['path'], beat, length, BPM,
