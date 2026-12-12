@@ -1,27 +1,30 @@
 [project]
-name = "reaper-mcp-server"
+name = "reamind"
 version = "0.1.0"
-authors = [
-    { name = "dschuler36", email = "dschuler36@gmail.com" },
-]
-description = "A read-only MCP server that lets AI clients inspect and analyze Reaper projects"
+description = "ReaMind - an AI-assisted MIDI composition workstation built on REAPER"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.2.0,<2",
-    "soundfile>=0.12.1",
     "numpy>=1.24.0",
     "scipy>=1.10.0",
+    "soundfile>=0.12.1",
     "pyloudnorm>=0.1.1",
+    "mido>=1.3.0",
+    "httpx>=0.27.0",
 ]
 
-[project.urls]
-Homepage = "https://github.com/dschuler36/reaper-mcp-server"
-Repository = "https://github.com/dschuler36/reaper-mcp-server"
+[project.optional-dependencies]
+ui = ["fastapi>=0.110", "uvicorn>=0.29"]
 
 [project.scripts]
-reaper-mcp-server = "reaper_mcp_server.server:main"
+reamind = "reamind.cli:main"
+reamind-mcp = "reamind.mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/steavenawa/reaper-mcp-server"
+Upstream = "https://github.com/dschuler36/reaper-mcp-server"
 
 [dependency-groups]
 dev = [
@@ -29,10 +32,13 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = [
-    "."
-]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-q"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reamind"]

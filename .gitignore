@@ -1,11 +1,19 @@
-# Python-generated files
+# venv / caches
+.venv/
+.cache/
 __pycache__/
-*.py[oc]
+*.pyc
+.pytest_cache/
+*.egg-info/
 build/
 dist/
-wheels/
-*.egg-info
 
-# Virtual environments
-.venv
+# editor / OS
+.vscode/
 .idea/
+.DS_Store
+Thumbs.db
+
+# local REAPER artefacts
+*.rpp-bak
+*.rpp.bak
