@@ -66,10 +66,14 @@ def _read_mono(path: str, max_seconds: float = 10.0) -> Tuple[np.ndarray, int]:
 
 def estimate_pitch(mono: np.ndarray, sample_rate: int,
                    min_hz: float = 30.0, max_hz: float = 1200.0) -> Tuple[float, str, float]:
-    """Autocorrelation pitch, plus the nearest note and how far off it is.
+    """YIN pitch estimate, plus the nearest note and how far off it is.
 
-    Only meaningful for pitched one-shots (kicks, toms, tuned hits); for noise it
-    returns 0 Hz rather than inventing a frequency.
+    Plain autocorrelation failed two ways here: the global maximum made every kick
+    report its second harmonic (D6), and "prefer the longest period" made a pure
+    sine report a sub-audio frequency, because a sine correlates with itself at
+    every multiple of its period. YIN's cumulative mean normalised difference
+    resolves both: it looks for the first lag whose difference dips below a
+    threshold, which is the fundamental period and nothing else.
     """
     if mono.size < sample_rate // 20 or float(np.max(np.abs(mono))) < 1e-6:
         return 0.0, '', 0.0
@@ -77,35 +81,54 @@ def estimate_pitch(mono: np.ndarray, sample_rate: int,
     window = min(mono.size, int(0.2 * sample_rate))
     energies = np.convolve(np.abs(mono), np.ones(window) / window, mode='valid')
     start = int(np.argmax(energies)) if energies.size else 0
-    segment = mono[start:start + window]
-    if segment.size < 256:
+    segment = mono[start:start + window].astype(np.float64)
+    if segment.size < 512:
         return 0.0, '', 0.0
     segment = segment - segment.mean()
-    correlation = np.correlate(segment, segment, mode='full')[segment.size - 1:]
-    if correlation[0] > 0:
-        correlation = correlation / correlation[0]
-    low_lag = max(2, int(sample_rate / max_hz))
-    high_lag = min(segment.size - 1, int(sample_rate / min_hz))
-    if high_lag <= low_lag:
-        return 0.0, '', 0.0
-    region = correlation[low_lag:high_lag]
 
-    # Pick the *lowest* frequency whose autocorrelation peak is nearly as strong
-    # as the best one. Taking the global maximum is what made every kick report
-    # D6: the second harmonic correlates better than the fundamental, so the
-    # detector has to prefer the longer period when both are convincing.
-    peaks = []
-    for index in range(1, region.size - 1):
-        if region[index] > region[index - 1] and region[index] >= region[index + 1]:
-            peaks.append((float(region[index]), index + low_lag))
-    if not peaks:
+    max_lag = min(segment.size // 2, int(sample_rate / min_hz))
+    min_lag = max(2, int(sample_rate / max_hz))
+    if max_lag <= min_lag + 1:
         return 0.0, '', 0.0
-    best = max(value for value, _ in peaks)
-    if best <= 0.05:
+
+    difference = np.zeros(max_lag + 1)
+    for lag in range(1, max_lag + 1):
+        delta = segment[: segment.size - lag] - segment[lag:]
+        difference[lag] = float(np.dot(delta, delta))
+
+    cumulative = np.ones(max_lag + 1)
+    running = 0.0
+    for lag in range(1, max_lag + 1):
+        running += difference[lag]
+        cumulative[lag] = difference[lag] * lag / running if running > 0 else 1.0
+
+    threshold = 0.15
+    lag = None
+    for candidate in range(min_lag, max_lag + 1):
+        if cumulative[candidate] < threshold:
+            lag = candidate
+            break
+    if lag is None:
+        # No dip below the threshold: take the global minimum above a sanity floor.
+        region = cumulative[min_lag:max_lag + 1]
+        if region.size == 0 or float(np.min(region)) > 0.6:
+            return 0.0, '', 0.0
+        lag = min_lag + int(np.argmin(region))
+    else:
+        # Refine: walk to the bottom of the dip we landed in.
+        while lag < max_lag and cumulative[lag + 1] < cumulative[lag]:
+            lag += 1
+        if lag > min_lag + 1 and cumulative[lag - 1] < cumulative[lag]:
+            lag -= 1
+
+    if lag <= 0:
         return 0.0, '', 0.0
-    candidates = [(value, lag) for value, lag in peaks if value >= 0.75 * best]
-    _, lag = max(candidates, key=lambda item: item[1])   # longest period = fundamental
     hz = sample_rate / lag
+    midi = 69 + 12 * np.log2(hz / 440.0)
+    nearest = int(round(midi))
+    cents = (midi - nearest) * 100
+    name = f'{NOTE_NAMES[nearest % 12]}{nearest // 12 - 1}'
+    return float(hz), name, float(cents)
     midi = 69 + 12 * np.log2(hz / 440.0)
     nearest = int(round(midi))
     cents = (midi - nearest) * 100

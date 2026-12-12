@@ -346,6 +346,68 @@ def cmd_sample(args) -> int:
     return 0
 
 
+def cmd_library(args) -> int:
+    """Index and query a sample library."""
+    from .library import Library
+
+    library = Library(args.db)
+    if args.action == 'scan':
+        print(f'scanning {args.root} ...')
+        result = library.scan(args.root, limit=args.scan_limit)
+        print(f'  seen {result.seen}, updated {result.updated}, '
+              f'skipped {result.skipped}, errors {result.errors} '
+              f'in {result.seconds}s')
+        _print(library.stats()) if args.json else None
+        return 0
+
+    if args.action == 'measure':
+        rows = library.search(name=args.name, pack=args.pack,
+                              min_duration=args.min_duration,
+                              max_duration=args.max_duration,
+                              limit=args.limit)
+        paths = [row['path'] for row in rows]
+        print(f'measuring {len(paths)} files ...')
+        count = library.measure(paths)
+        print(f'  measured {count}')
+        if args.play:
+            from .reaper.bridge import Bridge
+            from .analysis.preview import audition
+
+            bridge = Bridge()
+            for path in paths[: args.limit]:
+                print('  auditioning', path)
+                audition(bridge, path, seconds=args.seconds)
+        return 0
+
+    if args.action == 'stats':
+        _print(library.stats())
+        return 0
+
+    rows = library.search(name=args.name, pack=args.pack,
+                          min_duration=args.min_duration,
+                          max_duration=args.max_duration,
+                          note=args.note, min_centroid=args.min_centroid,
+                          max_centroid=args.max_centroid, onsets=args.onsets,
+                          deep_only=args.deep_only, limit=args.limit,
+                          order=args.order)
+    if args.json:
+        _print({'ok': True, 'count': len(rows), 'samples': rows})
+        return 0
+    if not rows:
+        print('nothing matched')
+        return 1
+    print(f'{"name":<46}{"dur":>7}{"note":>7}{"centroid":>10}{"rms":>7}'
+          f'{"onsets":>7}  pack')
+    for row in rows:
+        print(f'{row["name"][:44]:<46}{row["duration"]:>7.2f}'
+              f'{(row["note"] or "-"):>7}'
+              f'{(row["centroid_hz"] or 0):>10.0f}'
+              f'{(row["rms_db"] if row["rms_db"] is not None else 0):>7.1f}'
+              f'{(row["onsets"] if row["onsets"] is not None else 0):>7}'
+              f'  {(row["pack"] or "")[:28]}')
+    return 0
+
+
 def cmd_version(args) -> int:
     print(f'reamind {__version__}')
     return 0
@@ -412,6 +474,27 @@ def build_parser() -> argparse.ArgumentParser:
     sample.add_argument('--seconds', type=float, default=4.0)
     sample.add_argument('--json', action='store_true')
     sample.set_defaults(func=cmd_sample)
+
+    library = subparsers.add_parser('library', help='index and query a sample library')
+    library.add_argument('action', choices=['scan', 'find', 'stats', 'measure'])
+    library.add_argument('root', nargs='?', default='F:/packs')
+    library.add_argument('--db', default='F:/reamcp/reamind/.cache/library.db')
+    library.add_argument('--name', help='filename or path substring')
+    library.add_argument('--pack', help='pack (top-level folder) substring')
+    library.add_argument('--min-duration', type=float)
+    library.add_argument('--max-duration', type=float)
+    library.add_argument('--note', help='exact note name, e.g. F#1')
+    library.add_argument('--min-centroid', type=float)
+    library.add_argument('--max-centroid', type=float)
+    library.add_argument('--onsets', choices=['one', 'many'])
+    library.add_argument('--deep-only', action='store_true')
+    library.add_argument('--order', default='duration')
+    library.add_argument('--limit', type=int, default=30)
+    library.add_argument('--scan-limit', type=int, default=None)
+    library.add_argument('--play', action='store_true')
+    library.add_argument('--seconds', type=float, default=3.0)
+    library.add_argument('--json', action='store_true')
+    library.set_defaults(func=cmd_library)
 
     return parser
 

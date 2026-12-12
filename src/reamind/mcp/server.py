@@ -691,6 +691,91 @@ def create_server() -> FastMCP:
         except Exception as error:
             return _error(str(error))
 
+    @server.tool()
+    def library_find(name: Optional[str] = None, pack: Optional[str] = None,
+                     min_duration: Optional[float] = None,
+                     max_duration: Optional[float] = None,
+                     note: Optional[str] = None,
+                     min_centroid: Optional[float] = None,
+                     max_centroid: Optional[float] = None,
+                     onsets: Optional[str] = None,
+                     deep_only: bool = False,
+                     order: str = 'duration', limit: int = 30) -> str:
+        """Query the indexed sample library.
+
+        Index a folder once with library_scan, then ask for material by what it
+        is: "one-shots under a second with a bright centre of mass", "loops
+        between 4 and 9 seconds", "samples whose fundamental is F#1".
+
+        Args:
+            name / pack: filename or top-level folder substring.
+            min_duration / max_duration: seconds.
+            note: exact note name from the pitch estimate, e.g. "F#1".
+            min_centroid / max_centroid: spectral centroid in Hz.
+            onsets: "one" for one-shots, "many" for loops and phrases.
+            deep_only: only files already measured (tier 2).
+            order: duration | size | centroid_hz | rms_db | name.
+        """
+        try:
+            from ..library import Library
+
+            library = Library()
+            rows = library.search(name=name, pack=pack, min_duration=min_duration,
+                                  max_duration=max_duration, note=note,
+                                  min_centroid=min_centroid,
+                                  max_centroid=max_centroid, onsets=onsets,
+                                  deep_only=deep_only, limit=limit, order=order)
+            return _json({'ok': True, 'count': len(rows), 'samples': rows})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def library_scan(root: str = 'F:/packs', limit: Optional[int] = None) -> str:
+        """Index a folder tree (tier 1: duration, rate, channels, size).
+
+        Incremental - files whose size and mtime are unchanged are skipped - so
+        re-running after adding packs is cheap. A six-figure library takes a few
+        minutes the first time.
+        """
+        try:
+            from ..library import Library
+
+            library = Library()
+            result = library.scan(root, limit=limit)
+            return _json({'ok': True, **result.to_dict(),
+                          'stats': library.stats()})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def library_stats() -> str:
+        """What the index currently holds: file count, packs, longest files."""
+        try:
+            from ..library import Library
+
+            return _json({'ok': True, **Library().stats()})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def library_measure(name: Optional[str] = None, pack: Optional[str] = None,
+                        limit: int = 20) -> str:
+        """Deep-measure matching files (tier 2: level, centroid, pitch, tempo).
+
+        Measuring is per-file work, so it is a separate step from searching:
+        search first, measure only what you intend to use.
+        """
+        try:
+            from ..library import Library
+
+            library = Library()
+            rows = library.search(name=name, pack=pack, limit=limit)
+            paths = [row['path'] for row in rows]
+            count = library.measure(paths)
+            return _json({'ok': True, 'measured': count, 'paths': paths})
+        except Exception as error:
+            return _error(str(error))
+
     # ------------------------------------------------------------------
     # plugins: read and drive any instrument or effect
     # ------------------------------------------------------------------
