@@ -213,7 +213,7 @@ class Library:
                min_rms: Optional[float] = None,
                onsets: Optional[str] = None,
                deep_only: bool = False, limit: int = 40,
-               order: str = 'duration') -> List[dict]:
+               order: str = 'duration', dedupe: bool = True) -> List[dict]:
         clauses, params = [], {}
         if name:
             clauses.append('(name LIKE :like OR path LIKE :like)')
@@ -248,14 +248,39 @@ class Library:
         where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
         allowed = {'duration', 'size', 'centroid_hz', 'rms_db', 'name', 'note'}
         order_by = order if order in allowed else 'duration'
+        # Fetch extra when de-duplicating, so the page still comes back full.
+        fetch = limit * 6 if dedupe else limit
         sql = (f'SELECT path, pack, name, duration, sample_rate, channels, rms_db,'
                f' peak_db, centroid_hz, onsets, pitch_hz, note, cents, bpm,'
                f' loop_seconds, deep FROM samples{where}'
                f' ORDER BY {order_by} LIMIT :limit')
-        params['limit'] = limit
+        params['limit'] = fetch
         cursor = self.connection.execute(sql, params)
         columns = [description[0] for description in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        if dedupe:
+            rows = self._dedupe(rows, limit)
+        return rows
+
+    @staticmethod
+    def _dedupe(rows: List[dict], limit: int) -> List[dict]:
+        """Drop mirror copies.
+
+        Some packs ship both a folder tree and a flat folder of the same files
+        (``_FLAT`` mirrors the others here), so a search would otherwise return
+        each sound twice - once from the pack and once from its mirror.
+        """
+        seen = set()
+        out: List[dict] = []
+        for row in rows:
+            key = (row['name'], round(row['duration'] or 0.0, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+            if len(out) >= limit:
+                break
+        return out
 
     def stats(self) -> dict:
         total, packs, deep = self.connection.execute(

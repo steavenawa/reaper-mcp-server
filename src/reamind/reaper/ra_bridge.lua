@@ -317,26 +317,46 @@ end
 
 function ops.items(params, out)
   local proj = project(params.project)
-  out[#out + 1] = row('track', 'item', 'position', 'length', 'start_beat', 'take', 'midi', 'file')
-  local count = reaper.CountTracks(proj)
-  for index = 0, count - 1 do
+  out[#out + 1] = row('track', 'item', 'position', 'length', 'start_beat',
+                      'take', 'midi', 'file', 'volume', 'mute', 'pitch',
+                      'playrate', 'loopsrc', 'startoffs')
+  -- A caller that asks for one track wants that track, not the whole project:
+  -- returning everything made the item list look like it had ignored the filter.
+  local first, last = 0, reaper.CountTracks(proj) - 1
+  if params.track ~= nil then
+    first, last = params.track, params.track
+  end
+  for index = first, last do
     local track = reaper.GetTrack(proj, index)
-    for item_index = 0, reaper.CountTrackMediaItems(track) - 1 do
-      local item = reaper.GetTrackMediaItem(track, item_index)
-      local take = active_take(item)
-      local position = reaper.GetMediaItemInfo_Value(item, 'D_POSITION')
-      local length = reaper.GetMediaItemInfo_Value(item, 'D_LENGTH')
-      local name, midi, path = '', 0, ''
-      if take then
-        name = reaper.GetTakeName(take)
-        midi = reaper.TakeIsMIDI(take) and 1 or 0
-        local source = reaper.GetMediaItemTake_Source(take)
-        if source and not midi then
-          path = reaper.GetMediaSourceFileName(source, '')
+    if track then
+      for item_index = 0, reaper.CountTrackMediaItems(track) - 1 do
+        local item = reaper.GetTrackMediaItem(track, item_index)
+        local take = active_take(item)
+        local position = reaper.GetMediaItemInfo_Value(item, 'D_POSITION')
+        local length = reaper.GetMediaItemInfo_Value(item, 'D_LENGTH')
+        local volume = reaper.GetMediaItemInfo_Value(item, 'D_VOL')
+        local mute = reaper.GetMediaItemInfo_Value(item, 'B_MUTE')
+        local name, midi, path = '', 0, ''
+        if take then
+          name = reaper.GetTakeName(take)
+          midi = reaper.TakeIsMIDI(take) and 1 or 0
+          local source = reaper.GetMediaItemTake_Source(take)
+          if source and not midi then
+            local filename = reaper.GetMediaSourceFileName(source, '')
+            if type(filename) ~= 'string' then
+              local _, text = reaper.GetMediaSourceFileName(source, '')
+              filename = text
+            end
+            path = filename or ''
+          end
         end
+        out[#out + 1] = row(index, item_index, position, length,
+          time_to_beats(position), name, midi, path, volume, mute,
+          take and reaper.GetMediaItemTakeInfo_Value(take, 'D_PITCH') or 0,
+          take and reaper.GetMediaItemTakeInfo_Value(take, 'D_PLAYRATE') or 0,
+          reaper.GetMediaItemInfo_Value(item, 'B_LOOPSRC'),
+          take and reaper.GetMediaItemTakeInfo_Value(take, 'D_STARTOFFS') or 0)
       end
-      out[#out + 1] = row(index, item_index, position, length,
-        time_to_beats(position), name, midi, path)
     end
   end
   return true
@@ -862,6 +882,89 @@ function ops.track_state(params, out)
   local _, chunk = getter(track, '', false)
   out[#out + 1] = row('length', #(chunk or ''))
   out[#out + 1] = row('chunk', chunk or '')
+  return true
+end
+
+-- Place an audio file as an item, with the controls that matter musically:
+-- position and length in beats, transpose in semitones, item gain, fades, and
+-- whether the source loops to fill the length.
+--
+-- The item comes from REAPER's own insert, not from hand-building it. Two
+-- hand-built versions (item + take + source, and active-take reuse) each produced
+-- an item with the right position, length, name and volume that played silence:
+-- the source ended up on a take that was not the one being played, which the
+-- item report could not show. InsertMedia puts the file on the *selected* track
+-- at the edit cursor, so the target is selected first and the new item is found
+-- by comparing item pointers before and after.
+function ops.add_sample(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local handle = io.open(params.path or '', 'rb')
+  if handle == nil then
+    -- Without this a project can be saved pointing at a file that does not exist,
+    -- and every later load then stops on a modal "replace missing file" dialog
+    -- that blocks all unattended work.
+    out[#out + 1] = row('error', 'file not found: ' .. tostring(params.path))
+    return false
+  end
+  handle:close()
+
+  reaper.SetOnlyTrackSelected(track)
+  local known = {}
+  for index = 0, reaper.CountTrackMediaItems(track) - 1 do
+    known[reaper.GetTrackMediaItem(track, index)] = true
+  end
+  reaper.InsertMedia(params.path, 0)
+  local item = nil
+  for index = 0, reaper.CountTrackMediaItems(track) - 1 do
+    local candidate = reaper.GetTrackMediaItem(track, index)
+    if not known[candidate] then
+      item = candidate
+      break
+    end
+  end
+  if item == nil then
+    out[#out + 1] = row('error', 'insert produced no item on the track')
+    return false
+  end
+
+  local take = reaper.GetActiveTake(item)
+  local source = take and reaper.GetMediaItemTake_Source(take) or nil
+  local source_length = source and reaper.GetMediaSourceLength(source) or 0
+  if source_length <= 0 then
+    reaper.DeleteTrackMediaItem(track, item)
+    out[#out + 1] = row('error', 'inserted item has no source')
+    return false
+  end
+
+  local start_beat = params.start_beat or 0
+  local start_time = beats_to_time(start_beat)
+  local length_seconds = source_length
+  if (params.length_beats or 0) > 0 then
+    length_seconds = beats_to_time(start_beat + params.length_beats) - start_time
+  end
+  reaper.SetMediaItemInfo_Value(item, 'D_POSITION', start_time)
+  reaper.SetMediaItemInfo_Value(item, 'D_LENGTH', length_seconds)
+  reaper.SetMediaItemInfo_Value(item, 'B_LOOPSRC', params.loop and 1 or 0)
+  reaper.SetMediaItemInfo_Value(item, 'D_VOL', params.volume or 1.0)
+  reaper.SetMediaItemInfo_Value(item, 'D_FADEINLEN',
+    beats_to_time((params.fade_in_beats or 0)) - beats_to_time(0))
+  reaper.SetMediaItemInfo_Value(item, 'D_FADEOUTLEN',
+    beats_to_time((params.fade_out_beats or 0)) - beats_to_time(0))
+  reaper.SetMediaItemTakeInfo_Value(take, 'D_PITCH', params.pitch or 0)
+  if params.name then
+    reaper.GetSetMediaItemTakeInfo_String(take, 'P_NAME', params.name, true)
+  end
+  reaper.UpdateArrange()
+
+  out[#out + 1] = row('ok', 1)
+  out[#out + 1] = row('source_seconds', string.format('%.3f', source_length))
+  out[#out + 1] = row('placed_seconds', string.format('%.3f', length_seconds))
+  out[#out + 1] = row('pitch', params.pitch or 0)
   return true
 end
 
