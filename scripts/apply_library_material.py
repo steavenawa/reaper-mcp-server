@@ -147,10 +147,19 @@ def main() -> int:
                                f'choir stab @{beat}'))
         found['choir'] = {**found['choir'], 'path': shifted}
 
+    from reamind.analysis.preview import first_onset_seconds
+    offsets = {}
+    for key, row in found.items():
+        # A reverse swell peaks at its end: trimming to the "first transient"
+        # would cut the very thing it is there for.
+        offsets[key] = 0.0 if key == 'reverse' else first_onset_seconds(row['path'])
+        print(f'  {key:<8} first transient at {offsets[key] * 1000:.0f} ms')
+
     for track, key, beat, length, volume, pitch, fade_in, fade_out, loop, name in placements:
         add_item(args.project, track, found[key]['path'], beat, length, BPM,
                  volume=volume, pitch=pitch, fade_in_beats=fade_in,
-                 fade_out_beats=fade_out, loop=loop, name=name)
+                 fade_out_beats=fade_out, loop=loop, name=name,
+                 soffs=offsets.get(key, 0.0))
     print(f'  placed {len(placements)} items')
 
     verify_lines = Path(args.project).read_text(

@@ -461,6 +461,14 @@ function ops.set_track(params, out)
   if params.color then
     reaper.SetTrackColor(track, params.color)
   end
+  -- Main send off is how a track joins a bus: its signal then leaves only
+  -- through the sends, so the bus owns the level instead of doubling it.
+  if params.main_send ~= nil then
+    reaper.SetMediaTrackInfo_Value(track, 'B_MAINSEND', params.main_send and 1 or 0)
+  end
+  if params.folder_depth ~= nil then
+    reaper.SetMediaTrackInfo_Value(track, 'I_FOLDERDEPTH', params.folder_depth)
+  end
   reaper.UpdateArrange()
   out[#out + 1] = row('track', params.track or 0)
   return true
@@ -965,6 +973,27 @@ function ops.add_sample(params, out)
   out[#out + 1] = row('source_seconds', string.format('%.3f', source_length))
   out[#out + 1] = row('placed_seconds', string.format('%.3f', length_seconds))
   out[#out + 1] = row('pitch', params.pitch or 0)
+  return true
+end
+
+function ops.clear_sends(params, out)
+  local proj = project(params.project)
+  local removed = 0
+  local function wipe(track)
+    while reaper.GetTrackNumSends(track, 0) > 0 do
+      reaper.RemoveTrackSend(track, 0, 0)
+      removed = removed + 1
+    end
+  end
+  if params.all then
+    for index = 0, reaper.CountTracks(proj) - 1 do
+      wipe(reaper.GetTrack(proj, index))
+    end
+  else
+    local track = reaper.GetTrack(proj, params.track or 0)
+    if track then wipe(track) end
+  end
+  out[#out + 1] = row('removed', removed)
   return true
 end
 

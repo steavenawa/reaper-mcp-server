@@ -118,7 +118,10 @@ DRUM_PATTERNS: Dict[str, Dict[str, Sequence[int]]] = {
 }
 
 TRACKS = ('Piano', 'Strings', 'StringsHi', 'Choir', 'Sub', 'Bass',
-          'Kick', 'Snare', 'Hat', 'Perc', 'Arp')
+          'Kick', 'Snare', 'Hat', 'Perc', 'Arp',
+          # Material tracks: filled by scripts/apply_library_material.py, created
+          # here so a rebuild always has somewhere to put the samples.
+          'Bed', 'Accents')
 
 
 def _tile(chords: Sequence[str], bars: int) -> List[str]:

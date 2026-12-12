@@ -136,6 +136,29 @@ def estimate_pitch(mono: np.ndarray, sample_rate: int,
     return float(hz), name, float(cents)
 
 
+def first_onset_seconds(path: str, threshold: float = 0.08) -> float:
+    """Where the first real transient is, in seconds.
+
+    Sample files routinely start with a little silence. Placing such a file on a
+    beat puts its *transient* later than the beat, which reads as sloppy timing -
+    a taiko hit a few tens of milliseconds late is exactly that. The offset
+    returned here is what a take's start offset should skip so the hit lands on
+    the grid.
+    """
+    mono, rate = _read_mono(path, max_seconds=10.0)
+    if mono.size < 8 or float(np.max(np.abs(mono))) < 1e-6:
+        return 0.0
+    envelope = np.abs(mono)
+    window = max(1, int(0.002 * rate))
+    if window > 1 and envelope.size > window:
+        envelope = np.convolve(envelope, np.ones(window) / window, mode='same')
+    peak = float(envelope.max())
+    above = np.flatnonzero(envelope >= peak * threshold)
+    if above.size == 0:
+        return 0.0
+    return float(above[0]) / rate
+
+
 def count_onsets(mono: np.ndarray, sample_rate: int) -> int:
     """Rough transient count, for telling a one-shot from a loop."""
     if mono.size < sample_rate // 20:

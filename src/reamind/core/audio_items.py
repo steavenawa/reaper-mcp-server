@@ -45,7 +45,8 @@ def _seconds(beats: float, bpm: float) -> float:
 
 def item_block(path: str, position: float, length: float, volume: float = 1.0,
                pitch: float = 0.0, fade_in: float = 0.0, fade_out: float = 0.0,
-               loop: bool = False, name: str = '', iid: int = 1) -> List[str]:
+               loop: bool = False, name: str = '', iid: int = 1,
+               soffs: float = 0.0) -> List[str]:
     """The RPP text for one audio item (position and length in seconds).
 
     ``iid`` must be unique across the project: reusing an existing one makes
@@ -68,7 +69,7 @@ def item_block(path: str, position: float, length: float, volume: float = 1.0,
         f'      IID {iid}',
         f'      NAME "{name or Path(path).stem}"',
         f'      VOLPAN {volume:.6f} 0 1 -1',
-        '      SOFFS 0',
+        f'      SOFFS {soffs:.9f}',
         '      PLAYRATE 1 1 0 -1 0 0.0025',
     ]
     if pitch:
@@ -144,7 +145,7 @@ def add_item(project: str, track_index: int, path: str, position_beats: float,
              length_beats: float, bpm: float, volume: float = 1.0,
              pitch: float = 0.0, fade_in_beats: float = 0.0,
              fade_out_beats: float = 0.0, loop: bool = False,
-             name: str = '', dry_run: bool = False) -> bool:
+             name: str = '', soffs: float = 0.0, dry_run: bool = False) -> bool:
     source = Path(project)
     if not Path(path).exists():
         raise FileNotFoundError(path)
@@ -161,7 +162,8 @@ def add_item(project: str, track_index: int, path: str, position_beats: float,
         volume=volume, pitch=pitch,
         fade_in=_seconds(fade_in_beats, bpm),
         fade_out=_seconds(fade_out_beats, bpm),
-        loop=loop, name=name, iid=next_iid("".join(lines)))
+        loop=loop, name=name, soffs=soffs,
+        iid=next_iid("".join(lines)))
     if dry_run:
         return True
     backup = source.with_suffix(source.suffix + '.bak')
