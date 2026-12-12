@@ -592,14 +592,305 @@ function ops.add_marker(params, out)
   return true
 end
 
--- Project notes live in the .rpp's <NOTES> chunk, so writing them is how a
--- project stops being a pile of items and starts explaining itself.
-function ops.set_notes(params, out)
+-- Set an enumerated/choice parameter by the *label* the plugin prints.
+-- Numeric search is useless for a combo box ("Detector input: Auxiliary
+-- input"), so the normalised range is walked and the formatted string matched.
+function ops.fx_set_param_label(params, out)
   local proj = project(params.project)
-  local notes = params.notes or ''
-  reaper.GetSetProjectNotes(proj, true, notes)
-  local _, read_back = reaper.GetSetProjectNotes(proj, false, '')
-  out[#out + 1] = row('length', #(read_back or ''))
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local index = params.fx or 0
+  local param = params.param
+  local count = reaper.TrackFX_GetNumParams(track, index)
+  if type(param) == 'string' then
+    for candidate = 0, count - 1 do
+      local _, name = reaper.TrackFX_GetParamName(track, index, candidate, '')
+      if name and name:lower():find(param:lower(), 1, true) then
+        param = candidate
+        break
+      end
+    end
+  end
+  if type(param) ~= 'number' then
+    out[#out + 1] = row('error', 'param not found')
+    return false
+  end
+  local wanted = (params.label or ''):lower()
+  local steps = params.steps or 200
+  local original = reaper.TrackFX_GetParamNormalized(track, index, param)
+  for step = 0, steps do
+    local value = step / steps
+    reaper.TrackFX_SetParamNormalized(track, index, param, value)
+    local _, formatted = reaper.TrackFX_GetFormattedParamValue(track, index, param, '')
+    if formatted and formatted:lower():find(wanted, 1, true) then
+      out[#out + 1] = row('param', param)
+      out[#out + 1] = row('value', formatted)
+      out[#out + 1] = row('normalized', string.format('%.4f', value))
+      return true
+    end
+  end
+  -- Leaving the parameter on the last scanned value would silently change the
+  -- sound of a patch whose label we simply failed to match.
+  reaper.TrackFX_SetParamNormalized(track, index, param, original)
+  out[#out + 1] = row('error', 'label not found: ' .. tostring(params.label))
+  return false
+end
+
+-- Multi-channel routing, which is what a real sidechain needs: the detector
+-- reads a signal that never reaches the output.
+function ops.set_track_channels(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  reaper.SetMediaTrackInfo_Value(track, 'I_NCHAN', params.channels or 4)
+  out[#out + 1] = row('channels', reaper.GetMediaTrackInfo_Value(track, 'I_NCHAN'))
+  return true
+end
+
+function ops.add_send(params, out)
+  local proj = project(params.project)
+  local source = reaper.GetTrack(proj, params.source or 0)
+  local target = reaper.GetTrack(proj, params.target or 1)
+  if not source or not target then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local index = reaper.CreateTrackSend(source, target)
+  if index < 0 then
+    out[#out + 1] = row('error', 'could not create send')
+    return false
+  end
+  -- I_DSTCHAN: 0/1 = stereo main, 2/3 = second channel pair, ...
+  reaper.SetTrackSendInfo_Value(source, 0, index, 'I_DSTCHAN', params.dst_channel or 2)
+  reaper.SetTrackSendInfo_Value(source, 0, index, 'D_VOL', params.volume or 1.0)
+  reaper.SetTrackSendInfo_Value(source, 0, index, 'I_SENDMODE', params.mode or 3)
+  out[#out + 1] = row('send', index)
+  out[#out + 1] = row('dst_channel', reaper.GetTrackSendInfo_Value(source, 0, index, 'I_DSTCHAN'))
+  return true
+end
+
+function ops.list_sends(params, out)
+  local proj = project(params.project)
+  out[#out + 1] = row('source', 'target', 'dst_channel', 'volume', 'mode')
+  for track_index = 0, reaper.CountTracks(proj) - 1 do
+    local track = reaper.GetTrack(proj, track_index)
+    for send = 0, reaper.GetTrackNumSends(track, 0) - 1 do
+      local target = reaper.GetTrackSendInfo_Value(track, 0, send, 'P_DESTTRACK')
+      out[#out + 1] = row(track_index, tostring(target),
+        reaper.GetTrackSendInfo_Value(track, 0, send, 'I_DSTCHAN'),
+        string.format('%.3f', reaper.GetTrackSendInfo_Value(track, 0, send, 'D_VOL')),
+        reaper.GetTrackSendInfo_Value(track, 0, send, 'I_SENDMODE'))
+    end
+  end
+  return true
+end
+
+-- Duck a track from a list of hit positions, using its volume envelope.
+--
+-- The textbook sidechain here would be ReaComp with the detector switched to
+-- its auxiliary input. That switch is *not* exposed to ReaScript on 7.86 -
+-- scanning ReaComp's parameter surface shows "AudIn"/"SignIn" as continuous
+-- controls (0..1084), not the six-way enum the UI shows - so a scripted
+-- sidechain compressor is impossible on this build. A volume envelope keyed to
+-- the kick gives the same audible result, is visible in the arrange view, and
+-- can be measured afterwards, which a plugin state cannot.
+function ops.duck_envelope(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+
+  local env = reaper.GetTrackEnvelopeByName(track, 'Volume')
+  if env == nil then
+    reaper.SetOnlyTrackSelected(track)
+    reaper.Main_OnCommand(40406, 0)   -- Track: Toggle volume envelope visible
+    env = reaper.GetTrackEnvelopeByName(track, 'Volume')
+  end
+  if env == nil then
+    out[#out + 1] = row('error', 'could not create volume envelope')
+    return false
+  end
+
+  if params.clear then
+    reaper.DeleteEnvelopePointRange(env, 0, 1e9)
+  end
+
+  local points = params.points or {}
+  local inserted = 0
+  for _, point in ipairs(points) do
+    local seconds = beats_to_time(point[1])
+    if reaper.InsertEnvelopePoint(env, seconds, point[2],
+                                  params.shape or 0, 0, false, true) then
+      inserted = inserted + 1
+    end
+  end
+  reaper.Envelope_SortPoints(env)
+  local _, env_name = reaper.GetEnvelopeName(env, '')
+  out[#out + 1] = row('inserted', inserted)
+  out[#out + 1] = row('env', env_name or '')
+  out[#out + 1] = row('points', reaper.CountEnvelopePoints(env))
+  return true
+end
+
+-- Read the envelope back, so a duck can be proven rather than assumed.
+function ops.env_probe(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local env = reaper.GetTrackEnvelopeByName(track, params.name or 'Volume')
+  if env == nil then
+    out[#out + 1] = row('error', 'no envelope')
+    return false
+  end
+  out[#out + 1] = row('beat', 'seconds', 'value')
+  local beats = params.beats or {}
+  for _, beat in ipairs(beats) do
+    local seconds = beats_to_time(beat)
+    -- Envelope_ValueAtTime takes the value by pointer, so Lua hands back
+    -- (ok, value); reading only the first return gave us "true".
+    local ok, value = reaper.Envelope_ValueAtTime(env, seconds, 0)
+    out[#out + 1] = row(beat, string.format('%.4f', seconds),
+                        string.format('%.4f', ok and value or -1))
+  end
+  return true
+end
+
+-- Which of the optional API functions this REAPER build actually has.
+-- Guessing has cost several rounds already (Envelope_ValueAtTime does not
+-- exist here), so the surface gets reported instead of assumed.
+function ops.api_probe(params, out)
+  local names = params.names or {}
+  out[#out + 1] = row('name', 'exists')
+  for _, name in ipairs(names) do
+    out[#out + 1] = row(name, reaper[name] ~= nil and 'yes' or 'no')
+  end
+  return true
+end
+
+-- Read or write an envelope's state chunk.
+--
+-- InsertEnvelopePoint looked right but produced silence on every value tried,
+-- so the chunk is the source of truth: it shows exactly what REAPER stored, and
+-- writing a chunk is deterministic in a way that poking points is evidently not.
+function ops.env_chunk(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local env = reaper.GetTrackEnvelopeByName(track, params.name or 'Volume')
+  if env == nil then
+    out[#out + 1] = row('error', 'no envelope')
+    return false
+  end
+  if params.chunk then
+    local ok = reaper.SetEnvelopeStateChunk(env, params.chunk, params.undo and true or false)
+    out[#out + 1] = row('applied', ok and 1 or 0)
+  end
+  local _, chunk = reaper.GetEnvelopeStateChunk(env, '', false)
+  out[#out + 1] = row('points', reaper.CountEnvelopePoints(env))
+  out[#out + 1] = row('active', reaper.GetEnvelopeInfo_Value(env, 'B_ACTIVE'))
+  out[#out + 1] = row('chunk', chunk or '')
+  return true
+end
+
+-- Render a beat range to a file, so the mix can be measured instead of guessed.
+-- Peak meters prove "something is audible"; a WAV proves what it *sounds* like
+-- (spectral centroid, band balance, loudness, clipping).
+function ops.render_region(params, out)
+  local proj = project(params.project)
+  local path = params.path
+  if not path or path == '' then
+    out[#out + 1] = row('error', 'missing render path')
+    return false
+  end
+  local start_time = beats_to_time(params.start or 0)
+  local end_time = beats_to_time(params['end'] or (params.start or 0) + 8)
+  -- Rendering over an existing file raises a modal "overwrite?" warning, which
+  -- blocks every later command until a human clicks it. Removing the target
+  -- first keeps the operation unattended.
+  os.remove(path)
+  os.remove((path:gsub('%.%w+$', '')) .. '.wav')
+  reaper.GetSet_LoopTimeRange2(proj, true, false, start_time, end_time, false)
+  -- RENDER_BOUNDSFLAG: 0 = custom, 1 = entire project, 2 = time selection,
+  -- 3 = project regions, 4 = selected items. Passing 1 rendered all eight
+  -- minutes (two 127 MB files) instead of the eight bars asked for.
+  reaper.GetSetProjectInfo(proj, 'RENDER_BOUNDSFLAG', 2, true)
+  reaper.GetSetProjectInfo(proj, 'RENDER_SETTINGS', 1, true)     -- master mix
+  reaper.GetSetProjectInfo_String(proj, 'RENDER_FILE',
+    path:match('^(.*)[/\\]') or '', true)
+  reaper.GetSetProjectInfo_String(proj, 'RENDER_PATTERN',
+    (path:match('[^/\\]+$') or 'render'):gsub('%.%w+$', ''), true)
+  reaper.Main_OnCommand(41824, 0)   -- File: Render project, recent settings
+  out[#out + 1] = row('start', string.format('%.6f', start_time))
+  out[#out + 1] = row('end', string.format('%.6f', end_time))
+  out[#out + 1] = row('pattern', path)
+  return true
+end
+
+-- Whole-track state chunk. Envelope chunks are written through this instead:
+-- SetEnvelopeStateChunk rejected every shape of a modified VOLENV2 chunk on
+-- 7.86, while the track chunk that *contains* the same block round-trips fine.
+function ops.track_state(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local getter = reaper.GetSetTrackState or reaper.GetTrackStateChunk
+  local setter = reaper.GetSetTrackState or reaper.SetTrackStateChunk
+  if getter == nil then
+    out[#out + 1] = row('error', 'no track state API')
+    return false
+  end
+  if params.chunk then
+    setter(track, params.chunk, params.undo and true or false)
+  end
+  local _, chunk = getter(track, '', false)
+  out[#out + 1] = row('length', #(chunk or ''))
+  out[#out + 1] = row('chunk', chunk or '')
+  return true
+end
+
+function ops.set_folder_depth(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  reaper.SetMediaTrackInfo_Value(track, 'I_FOLDERDEPTH', params.depth or 0)
+  out[#out + 1] = row('depth', reaper.GetMediaTrackInfo_Value(track, 'I_FOLDERDEPTH'))
+  return true
+end
+
+function ops.item_notes(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local item = reaper.GetTrackMediaItem(track, params.item or 0)
+  if not item then
+    out[#out + 1] = row('error', 'no such item')
+    return false
+  end
+  local ok, value = reaper.GetSetMediaItemInfo_String(item, 'P_NOTES', params.notes or '', params.notes ~= nil)
+  out[#out + 1] = row('notes', tostring(value))
   return true
 end
 
@@ -749,10 +1040,56 @@ function ops.fx_set_preset(params, out)
     out[#out + 1] = row('error', 'no such track')
     return false
   end
-  local ok = reaper.TrackFX_SetPreset(track, index, params.name or '')
+  local ok
+  if params.preset_index ~= nil then
+    ok = reaper.TrackFX_SetPresetByIndex(track, index, params.preset_index)
+  else
+    ok = reaper.TrackFX_SetPreset(track, index, params.name or '')
+  end
   local _, preset = reaper.TrackFX_GetPreset(track, index, '')
   out[#out + 1] = row('ok', ok and 1 or 0)
   out[#out + 1] = row('preset', preset or '')
+  return true
+end
+
+-- Preset enumeration. A synth's factory library is the fastest honest way to
+-- learn what it can do: the preset names describe the sounds better than a
+-- parameter dump does, and picking by name is reproducible.
+function ops.fx_preset_count(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local _, current, total = reaper.TrackFX_GetPresetIndex(track, params.fx or 0)
+  out[#out + 1] = row('count', total or 0)
+  out[#out + 1] = row('current', current or -1)
+  return true
+end
+
+function ops.fx_preset_scan(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  local fx = params.fx or 0
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local _, _, total = reaper.TrackFX_GetPresetIndex(track, fx)
+  if not total or total < 1 then
+    out[#out + 1] = row('error', 'plugin reports no presets')
+    return false
+  end
+  local from = params.from or 0
+  local to = math.min(total - 1, (params.to or total) - 1)
+  out[#out + 1] = row('index', 'name')
+  for index = from, to do
+    reaper.TrackFX_SetPresetByIndex(track, fx, index)
+    local _, name = reaper.TrackFX_GetPreset(track, fx, '')
+    out[#out + 1] = row(index, name or '')
+  end
+  out[#out + 1] = row('total', total)
   return true
 end
 
@@ -831,6 +1168,29 @@ function ops.fx_show(params, out)
   reaper.TrackFX_SetOpen(track, params.fx or 0, true)
   out[#out + 1] = row('track', params.track or 0)
   out[#out + 1] = row('fx', params.fx or 0)
+  return true
+end
+
+function ops.fx_remove(params, out)
+  local proj = project(params.project)
+  local track = reaper.GetTrack(proj, params.track or 0)
+  if not track then
+    out[#out + 1] = row('error', 'no such track')
+    return false
+  end
+  local index = params.fx or 0
+  if params.name then
+    for candidate = 0, reaper.TrackFX_GetCount(track) - 1 do
+      local _, fx_name = reaper.TrackFX_GetFXName(track, candidate, '')
+      if fx_name and fx_name:lower():find(params.name:lower(), 1, true) then
+        index = candidate
+        break
+      end
+    end
+  end
+  reaper.TrackFX_Delete(track, index)
+  out[#out + 1] = row('removed', index)
+  out[#out + 1] = row('remaining', reaper.TrackFX_GetCount(track))
   return true
 end
 

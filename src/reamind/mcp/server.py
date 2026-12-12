@@ -637,6 +637,180 @@ def create_server() -> FastMCP:
         except Exception as error:
             return _error(str(error))
 
+    # ------------------------------------------------------------------
+    # plugins: read and drive any instrument or effect
+    # ------------------------------------------------------------------
+
+    def _bridge():
+        from ..reaper.bridge import Bridge
+
+        bridge = Bridge()
+        if not bridge.status.alive:
+            raise RuntimeError('REAPER bridge is not running; call reaper_start()')
+        return bridge
+
+    @server.tool()
+    def plugins(track: int) -> str:
+        """List the FX chain of a track: index, name, bypass, preset, param count.
+
+        This is the entry point for programming an instrument or an effect that
+        has no project-level settings of its own.
+        """
+        try:
+            rows = _bridge().call('fx_list', track=track)['rows']
+            return _json({'ok': True, 'track': track, 'plugins': rows})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_params(track: int, fx: int, search: Optional[str] = None,
+                      limit: int = 200) -> str:
+        """Read a plugin's parameters: name, normalised value, formatted value.
+
+        Args:
+            track: track index.
+            fx: FX slot index (see plugins()).
+            search: optional substring filter, e.g. "Filter" or "Envelope".
+            limit: how many to return (default 200).
+
+        A synth like Vital exposes ~3000 parameters; filtering by name is how you
+        find the dozen that matter.
+        """
+        try:
+            result = _bridge().call('fx_params', track=track, fx=fx, limit=4000)
+            rows = result['rows']
+            if search:
+                needle = search.lower()
+                rows = [row for row in rows if needle in row.get('name', '').lower()]
+            return _json({'ok': True, 'track': track, 'fx': fx,
+                          'total': len(result['rows']), 'matched': len(rows),
+                          'params': rows[:limit]})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_set_param(track: int, fx: int, param: Any, value: float) -> str:
+        """Set a parameter by normalised value (0..1) or by name substring.
+
+        Args:
+            param: parameter index or a name substring such as "Filter 1 Cutoff".
+            value: normalised 0..1.
+        """
+        try:
+            result = _bridge().call('fx_set_param', track=track, fx=fx,
+                                    param=param, value=value)
+            return _json({'ok': result.get('ok', False),
+                          'value': result.get('flat', {}).get('value'),
+                          'error': result.get('error')})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_set_text(track: int, fx: int, param: str, value: float) -> str:
+        """Set a parameter by its *displayed* value: 250 (ms), -6 (dB), 35 (%).
+
+        The plugin's own formatting is binary-searched, so this works without
+        knowing how the host maps the parameter internally.
+        """
+        try:
+            from ..reaper.live import set_param_by_text
+
+            result = set_param_by_text(_bridge(), track, fx, param, value)
+            return _json({'ok': result.get('ok', False), **result})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_set_label(track: int, fx: int, param: str, label: str) -> str:
+        """Set a choice parameter by the text it displays, e.g. "On", "24dB", "Aux".
+
+        Args:
+            param: parameter name substring.
+            label: the visible option text.
+        """
+        try:
+            result = _bridge().call('fx_set_param_label', track=track, fx=fx,
+                                    param=param, label=label)
+            return _json({'ok': result.get('ok', False),
+                          'value': result.get('flat', {}).get('value'),
+                          'error': result.get('error')})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_add(track: int, name: str) -> str:
+        """Add a plugin to a track's chain. ``name`` is what REAPER shows, e.g.
+        "Vital", "OTT", "Kontakt 8 (Native Instruments)"."""
+        try:
+            result = _bridge().call('fx_add', track=track, name=name)
+            return _json({'ok': result.get('ok', False), **result.get('flat', {}),
+                          'error': result.get('error')})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_show(track: int, fx: int) -> str:
+        """Open a plugin's floating window (needed for editors that only accept
+        drag-and-drop, such as loading a Kontakt library)."""
+        try:
+            result = _bridge().call('fx_show', track=track, fx=fx, flag=3)
+            return _json({'ok': result.get('ok', False)})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def plugin_named_parm(track: int, fx: int, name: str,
+                          value: Optional[str] = None) -> str:
+        """Read (or write) a plugin's *named* configuration value.
+
+        This is how plugin-specific state that is not an automatable parameter is
+        set - for example ReaSamplOmatic5000's sample path is "FILE0".
+        """
+        try:
+            params = {'track': track, 'fx': fx, 'name': name}
+            if value is not None:
+                params['value'] = value
+            result = _bridge().call('fx_named_parm', **params)
+            return _json({'ok': result.get('ok', False), **result.get('flat', {})})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def master_plugins() -> str:
+        """List the master track's FX chain."""
+        try:
+            return _json({'ok': True,
+                          'plugins': _bridge().call('master_fx_list')['rows']})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def master_set_text(fx: int, param: str, value: float) -> str:
+        """Set a master-chain parameter by displayed value (e.g. limiter -1.0 dB)."""
+        try:
+            from ..reaper.live import _first_number
+
+            bridge = _bridge()
+            low, high = 0.0, 1.0
+            landed = None
+            for _ in range(14):
+                middle = (low + high) / 2
+                result = bridge.call('master_fx_set_param', fx=fx,
+                                     param=param, value=middle)
+                current = _first_number(result.get('flat', {}).get('value', ''))
+                if current is None:
+                    return _error('parameter is not numeric')
+                landed = current
+                if abs(current - value) <= max(0.01, abs(value) * 0.002):
+                    break
+                if current < value:
+                    low = middle
+                else:
+                    high = middle
+            return _json({'ok': True, 'param': param, 'value': landed})
+        except Exception as error:
+            return _error(str(error))
+
     return server
 
 

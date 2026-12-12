@@ -63,23 +63,38 @@ def find_window(needle: str) -> Optional[int]:
     return None
 
 
-def focus(hwnd: int) -> bool:
-    """Bring a window to the foreground even from a background process."""
-    foreground = user32.GetForegroundWindow()
-    current_thread = kernel32.GetCurrentThreadId()
-    target_thread = user32.GetWindowThreadProcessId(hwnd, None)
-    attached = False
-    try:
-        if target_thread and target_thread != current_thread:
-            attached = bool(user32.AttachThreadInput(current_thread, target_thread, True))
-        user32.ShowWindow(hwnd, 9)          # SW_RESTORE
-        user32.BringWindowToTop(hwnd)
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.2)
-        return user32.GetForegroundWindow() == hwnd or attached
-    finally:
-        if attached:
-            user32.AttachThreadInput(current_thread, target_thread, False)
+def focus(hwnd: int, attempts: int = 3) -> bool:
+    """Bring a window to the foreground, and *verify* that it arrived.
+
+    Reporting success because AttachThreadInput returned true was the reason this
+    step was flaky: the keystrokes then went to whatever window really had focus.
+    Now the result is checked against GetForegroundWindow and retried.
+    """
+    for attempt in range(attempts):
+        foreground = user32.GetForegroundWindow()
+        if foreground == hwnd:
+            return True
+        current_thread = kernel32.GetCurrentThreadId()
+        target_thread = user32.GetWindowThreadProcessId(hwnd, None)
+        attached = False
+        try:
+            if target_thread and target_thread != current_thread:
+                attached = bool(user32.AttachThreadInput(current_thread, target_thread, True))
+            # A minimise/restore cycle is the most reliable way to force the
+            # window to the front when Windows refuses SetForegroundWindow.
+            user32.ShowWindow(hwnd, 6)      # SW_MINIMIZE
+            time.sleep(0.08)
+            user32.ShowWindow(hwnd, 9)      # SW_RESTORE
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(0.25)
+            if user32.GetForegroundWindow() == hwnd:
+                return True
+        finally:
+            if attached:
+                user32.AttachThreadInput(current_thread, target_thread, False)
+        time.sleep(0.3)
+    return user32.GetForegroundWindow() == hwnd
 
 
 def key(vk: int, down: bool) -> None:
