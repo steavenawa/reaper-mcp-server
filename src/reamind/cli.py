@@ -289,6 +289,63 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_sample(args) -> int:
+    """Measure, draw and audition audio samples."""
+    from pathlib import Path as _Path
+
+    from .analysis.preview import audition, describe, list_samples, render_preview
+
+    target = _Path(args.target)
+    if target.is_dir():
+        rows = list_samples(str(target), args.filter or '', args.limit)
+        if args.json:
+            _print({'ok': True, 'count': len(rows), 'samples': rows})
+            return 0
+        if not rows:
+            print('no audio files matched')
+            return 1
+        print(f'{"name":<44}{"dur":>7}{"rms":>8}{"peak":>8}{"centroid":>10}'
+              f'{"note":>7}{"onsets":>8}')
+        for row in rows:
+            print(f'{row["name"][:42]:<44}{row["duration"]:>7.2f}'
+                  f'{row["rms_db"]:>8.1f}{row["peak_db"]:>8.1f}'
+                  f'{row["centroid_hz"]:>10.0f}{row.get("note", "") or "-":>7}'
+                  f'{row.get("onsets", 0):>8}')
+        return 0
+
+    report = describe(str(target))
+    if args.json:
+        _print({'ok': report.facts.ok, **report.to_dict()})
+        return 0
+    if not report.facts.ok:
+        print('cannot read:', report.facts.error)
+        return 1
+    facts = report.facts
+    print(f'{target.name}: {facts.duration:.2f}s {facts.sample_rate} Hz '
+          f'{facts.channels}ch {facts.subtype}')
+    print(f'  rms {facts.rms_db:.1f} dB  peak {facts.peak_db:.1f} dB  '
+          f'crest {facts.crest_db:.1f} dB')
+    print(f'  centroid {facts.centroid_hz:.0f} Hz  onsets {report.onsets}')
+    if report.pitch_hz:
+        print(f'  pitch {report.pitch_hz:.1f} Hz = {report.note} '
+              f'({report.cents:+.0f} cents)')
+    labels = ('20-120', '120-500', '500-2k', '2k-8k', '8k-20k')
+    print('  bands:', '  '.join(f'{label} {value:.0f}'
+                                for label, value in zip(labels, facts.bands_db)))
+
+    if args.png:
+        print('  preview:', render_preview(str(target), args.png))
+    if args.play:
+        from .reaper.bridge import Bridge
+
+        try:
+            result = audition(Bridge(), str(target), seconds=args.seconds)
+            print('  audition:', result)
+        except Exception as error:
+            print('  audition failed:', error)
+    return 0
+
+
 def cmd_version(args) -> int:
     print(f'reamind {__version__}')
     return 0
@@ -345,6 +402,16 @@ def build_parser() -> argparse.ArgumentParser:
     demo = subparsers.add_parser('demo', help='self-contained analysis demo')
     demo.add_argument('--out')
     demo.set_defaults(func=cmd_demo)
+
+    sample = subparsers.add_parser('sample', help='measure / draw / audition samples')
+    sample.add_argument('target', help='an audio file, or a directory to list')
+    sample.add_argument('--filter', help='filename substring when listing a directory')
+    sample.add_argument('--limit', type=int, default=40)
+    sample.add_argument('--png', help='write a waveform+spectrum preview PNG here')
+    sample.add_argument('--play', action='store_true', help='audition through REAPER')
+    sample.add_argument('--seconds', type=float, default=4.0)
+    sample.add_argument('--json', action='store_true')
+    sample.set_defaults(func=cmd_sample)
 
     return parser
 

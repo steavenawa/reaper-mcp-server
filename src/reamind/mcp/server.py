@@ -637,6 +637,60 @@ def create_server() -> FastMCP:
         except Exception as error:
             return _error(str(error))
 
+    @server.tool()
+    def samples(directory: str, pattern: str = '', limit: int = 40) -> str:
+        """Measure the audio files in a folder: duration, level, centroid, pitch.
+
+        A measured listing is how you choose a one-shot instead of guessing from
+        its filename - and the estimated fundamental tells you whether a kick is
+        going to fight the bass.
+
+        Args:
+            directory: folder to scan (recursive).
+            pattern: optional filename substring.
+            limit: maximum entries.
+        """
+        try:
+            from ..analysis.preview import list_samples
+
+            rows = list_samples(directory, pattern, limit)
+            return _json({'ok': True, 'count': len(rows), 'samples': rows})
+        except Exception as error:
+            return _error(str(error))
+
+    @server.tool()
+    def sample_preview(path: str, play: bool = False, png: Optional[str] = None,
+                       seconds: float = 4.0) -> str:
+        """Measure one sample, optionally draw it and audition it.
+
+        Args:
+            path: audio file.
+            play: drop it on a scratch track in REAPER, play it, clean up.
+            png: write a waveform + log-frequency spectrum image here.
+            seconds: audition length.
+        """
+        try:
+            from ..analysis.preview import audition, describe, render_preview
+
+            report = describe(path)
+            payload = {'ok': report.facts.ok, **report.to_dict()}
+            if not report.facts.ok:
+                return _json(payload)
+            if png:
+                payload['preview_png'] = render_preview(path, png)
+            if play:
+                from ..reaper.bridge import Bridge
+
+                bridge = Bridge()
+                if not bridge.status.alive:
+                    payload['audition'] = {'ok': False,
+                                           'error': 'REAPER bridge is not running'}
+                else:
+                    payload['audition'] = audition(bridge, path, seconds)
+            return _json(payload)
+        except Exception as error:
+            return _error(str(error))
+
     # ------------------------------------------------------------------
     # plugins: read and drive any instrument or effect
     # ------------------------------------------------------------------

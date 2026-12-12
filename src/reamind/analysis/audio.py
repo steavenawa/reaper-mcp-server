@@ -29,9 +29,11 @@ class AudioFacts:
     subtype: str = ''
     duration: float = 0.0
     peak: float = 0.0
+    peer_db: float = 0.0
     rms: float = 0.0
     crest_db: float = 0.0
     rms_db: float = 0.0
+    peak_db: float = -240.0
     centroid_hz: float = 0.0
     bands_db: tuple = ()
 
@@ -85,6 +87,8 @@ def analyse_file(path: str, max_seconds: float = 8.0) -> AudioFacts:
         subtype=info.subtype,
         duration=len(data) / sample_rate,
         peak=peak,
+        peer_db=20 * np.log10(peak + 1e-12),
+        peak_db=20 * np.log10(peak + 1e-12),
         rms=rms,
         rms_db=20 * np.log10(rms + 1e-12),
         crest_db=20 * np.log10((peak + 1e-12) / (rms + 1e-12)),
